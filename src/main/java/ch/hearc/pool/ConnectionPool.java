@@ -1,5 +1,11 @@
 package ch.hearc.pool;
 
+import java.util.*;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReentrantLock;
+
 /**
  * Pool concurrent à implémenter.
  *
@@ -7,21 +13,40 @@ package ch.hearc.pool;
  */
 public final class ConnectionPool {
 
+    private final Semaphore permits;
+    private int capacity;
+    private int reservedConnections;
+    private int permitsToRemove;
+    private boolean shutdown;
+
+    private final Lock lock = new ReentrantLock();
+    private final Condition availableCondition = lock.newCondition();
+
+    // Connexions ouvertes appartenant au pool, comparées par identité.
+    // Valeur : true = empruntée, false = disponible.
+    private final Map<Connection, Boolean> connections = new IdentityHashMap<>();
+
+
     /**
      * Pool de connexions
+     *
      * @param initialCapacity capacité initiale qui peut changer dynamiquement
      */
     public ConnectionPool(int initialCapacity) {
-        // TODO : valider les arguments et initialiser l'état du pool.
-        throw new UnsupportedOperationException("À implémenter");
+        if (initialCapacity < 0) {
+            throw new IllegalArgumentException("Capacité négative : " + initialCapacity);
+        }
+        this.capacity = initialCapacity;
+        this.permits = new Semaphore(initialCapacity);
     }
 
     /**
      * Acquiert une connexion dans un délai donné
+     *
      * @param timeoutMillis délai dans lequel l'acquisition doit se faire
      * @return une connexion exclusivement empruntée, ou null si le délai expire ou si le pool est arrêté
      * @throws IllegalArgumentException si le délai est négatif
-     * @throws InterruptedException si une interruption survient pendant l'attente
+     * @throws InterruptedException     si une interruption survient pendant l'attente
      */
     public Connection acquire(long timeoutMillis)
             throws InterruptedException {
@@ -31,9 +56,10 @@ public final class ConnectionPool {
 
     /**
      * Rend une connexion empruntée disponible
+     *
      * @param connection Connexion à modifier
      * @throws IllegalArgumentException si la connexion est nulle ou étrangère
-     * @throws IllegalStateException si la connexion est déjà restituée ou retirée
+     * @throws IllegalStateException    si la connexion est déjà restituée ou retirée
      */
     public void release(Connection connection) {
         // TODO : vérifier l'appartenance, restituer ou fermer.
@@ -43,9 +69,10 @@ public final class ConnectionPool {
     /**
      * Retire et ferme définitivement une connexion empruntée défectueuse
      * Si la connexion est invalidée, elle ne doit jamais être restituée
+     *
      * @param connection Connexion à modifier
      * @throws IllegalArgumentException si la connexion est nulle ou étrangère
-     * @throws IllegalStateException si la connexion est déjà restituée ou retirée
+     * @throws IllegalStateException    si la connexion est déjà restituée ou retirée
      */
     public void invalidate(Connection connection) {
         // TODO : retirer définitivement et fermer hors verrou.
@@ -56,6 +83,7 @@ public final class ConnectionPool {
      * Modifie la capacité cible
      * Une augmentation permet de nouvelles acquisitions
      * Une réduction ferme les connexions disponibles excédentaires progressivement.
+     *
      * @param newCapacity Nouvelle capacité du serveur. Valeur négative interdite, 0 autorisé.
      */
     public void resize(int newCapacity) {
@@ -76,6 +104,7 @@ public final class ConnectionPool {
 
     /**
      * Indique l'état d'arrêt du pool
+     *
      * @return un booléen indiquant l'état d'arrêt
      */
     public boolean isShutdown() {
