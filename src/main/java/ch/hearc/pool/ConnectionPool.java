@@ -13,19 +13,31 @@ import java.util.concurrent.locks.ReentrantLock;
  */
 public final class ConnectionPool {
 
+    // Permis représentant les créneaux disponibles pour acquérir ou créer une connexion
     private final Semaphore permits;
-    private int capacity;
-    private int reservedConnections;
-    private int permitsToRemove;
+
+    // Capacité cible actuelle (modifiable par resize ; peut être temporairement dépassée à la baisse)
+    private int targetCapacity;
+
+    // Nombre de créations réservées en cours hors verrou (pas encore ajoutées à connections)
+    private int pendingCreations;
+
+    // Nombre de créneaux excédentaires à absorber suite à une réduction de capacité
+    private int pendingRemovals;
+
+    // Indique si le pool est définitivement arrêté
     private boolean shutdown;
 
+    // Verrou protégeant l'accès exclusif à l'état interne du pool
     private final Lock lock = new ReentrantLock();
-    private final Condition availableCondition = lock.newCondition();
 
-    // Connexions ouvertes appartenant au pool, comparées par identité.
-    // Valeur : true = empruntée, false = disponible.
+    // Condition signalée lors de tout changement d'état (release, invalidate, resize, shutdown)
+    // Réveille les processus qui attendent qu'une place se libère ou bien qu'un shutdown a lieu
+    private final Condition poolStateChanged = lock.newCondition();
+
+    // Connexions ouvertes appartenant au pool, comparées par identité (==)
+    // Valeur : true = libre, false = empruntée
     private final Map<Connection, Boolean> connections = new IdentityHashMap<>();
-
 
     /**
      * Pool de connexions
@@ -36,7 +48,7 @@ public final class ConnectionPool {
         if (initialCapacity < 0) {
             throw new IllegalArgumentException("Capacité négative : " + initialCapacity);
         }
-        this.capacity = initialCapacity;
+        this.targetCapacity = initialCapacity;
         this.permits = new Semaphore(initialCapacity);
     }
 
