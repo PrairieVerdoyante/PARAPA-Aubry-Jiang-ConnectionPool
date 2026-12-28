@@ -81,6 +81,9 @@ public final class ConnectionPool {
         }
     }
 
+    /**
+     * Rend une connexion empruntée disponible, ou la ferme si le pool est arrêté
+     * ou en cours de réduction de capacité.
      *
      * @param connection Connexion à restituer
      * @throws IllegalArgumentException si la connexion est nulle ou étrangère
@@ -94,21 +97,26 @@ public final class ConnectionPool {
             validateConnection(connection);
 
             if (shutdown || pendingRemovals > 0) {
+                // Retrait définitif : arrêt du pool ou réduction de capacité en cours
                 connections.remove(connection);
                 if (pendingRemovals > 0) {
+                    // On absorbe le créneau excédentaire sans relâcher de permis
                     pendingRemovals--;
                 }
                 mustClose = true;
             } else {
+                // Restitution normale : la connexion redevient libre et un permis est libéré
                 connections.put(connection, Boolean.TRUE);
                 permits.release();
             }
 
+            // Réveille les threads en attente dans acquire() pour qu'ils réévaluent l'état
             poolStateChanged.signalAll();
         } finally {
             lock.unlock();
         }
 
+        // Fermeture hors verrou pour ne pas bloquer les autres opérations du pool
         if (mustClose && !connection.isClosed()) {
             connection.close();
         }
