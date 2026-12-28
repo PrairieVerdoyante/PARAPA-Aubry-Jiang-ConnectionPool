@@ -67,7 +67,20 @@ public final class ConnectionPool {
     }
 
     /**
-     * Rend une connexion empruntée disponible
+     * Vérifie qu'une connexion appartient au pool et qu'elle est actuellement empruntée.
+     */
+    private void validateConnection(Connection connection) {
+        // IdentityHashMap accepte la clé null, ce qui couvre aussi le cas connection == null
+        if (!connections.containsKey(connection)) {
+            throw new IllegalArgumentException("Connexion nulle ou étrangère.");
+        }
+
+        // true = libre : la connexion a déjà été restituée ou n'est pas empruntée
+        if (Boolean.TRUE.equals(connections.get(connection))) {
+            throw new IllegalStateException("Connexion déjà restituée ou retirée.");
+        }
+    }
+
      *
      * @param connection Connexion à modifier
      * @throws IllegalArgumentException si la connexion est nulle ou étrangère
