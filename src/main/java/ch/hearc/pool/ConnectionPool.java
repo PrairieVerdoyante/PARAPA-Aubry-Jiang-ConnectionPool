@@ -82,13 +82,36 @@ public final class ConnectionPool {
     }
 
      *
-     * @param connection Connexion à modifier
+     * @param connection Connexion à restituer
      * @throws IllegalArgumentException si la connexion est nulle ou étrangère
      * @throws IllegalStateException    si la connexion est déjà restituée ou retirée
      */
     public void release(Connection connection) {
-        // TODO : vérifier l'appartenance, restituer ou fermer.
-        throw new UnsupportedOperationException("À implémenter");
+        boolean mustClose = false;
+
+        lock.lock();
+        try {
+            validateConnection(connection);
+
+            if (shutdown || pendingRemovals > 0) {
+                connections.remove(connection);
+                if (pendingRemovals > 0) {
+                    pendingRemovals--;
+                }
+                mustClose = true;
+            } else {
+                connections.put(connection, Boolean.TRUE);
+                permits.release();
+            }
+
+            poolStateChanged.signalAll();
+        } finally {
+            lock.unlock();
+        }
+
+        if (mustClose && !connection.isClosed()) {
+            connection.close();
+        }
     }
 
     /**
