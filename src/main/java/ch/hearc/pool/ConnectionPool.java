@@ -179,7 +179,25 @@ public final class ConnectionPool {
             if (shutdown) {
                 return;
             }
+            int oldCapacity = targetCapacity;
             targetCapacity = newCapacity;
+
+            // Éviter de créer de nouvelles connexions alors qu'il y en a déjà trop d'actives
+            if (newCapacity > oldCapacity) {
+                int delta = newCapacity - oldCapacity;
+
+                // On annule d'abord d'éventuelles réductions encore en attente
+                int compensated = Math.min(delta, pendingRemovals);
+                pendingRemovals -= compensated;
+
+                // Après avoir remboursé la dette de pendingRemovals, ai-je encore des places à libérer ?
+                int remainingToRelease = delta - compensated;
+                if (remainingToRelease > 0) {
+                    permits.release(remainingToRelease);
+                }
+
+                poolStateChanged.signalAll();
+            }
         } finally {
             lock.unlock();
         }
