@@ -160,15 +160,29 @@ public final class ConnectionPool {
     }
 
     /**
-     * Modifie la capacité cible
-     * Une augmentation permet de nouvelles acquisitions
-     * Une réduction ferme les connexions disponibles excédentaires progressivement.
+     * Modifie la capacité cible du pool.
+     * Une augmentation permet de nouvelles acquisitions (en compensant d'abord
+     * d'éventuelles réductions en attente).
+     * Une réduction ferme d'abord les connexions libres excédentaires hors verrou,
+     * puis laisse les connexions empruntées se fermer progressivement à leur retour.
      *
      * @param newCapacity Nouvelle capacité du serveur. Valeur négative interdite, 0 autorisé.
+     * @throws IllegalArgumentException si newCapacity est négative
      */
     public void resize(int newCapacity) {
-        // TODO : augmenter ou réduire la capacité cible.
-        throw new UnsupportedOperationException("À implémenter");
+        if (newCapacity < 0) {
+            throw new IllegalArgumentException("La capacité doit être au moins 0.");
+        }
+
+        lock.lock();
+        try {
+            if (shutdown) {
+                return;
+            }
+            targetCapacity = newCapacity;
+        } finally {
+            lock.unlock();
+        }
     }
 
     /**
