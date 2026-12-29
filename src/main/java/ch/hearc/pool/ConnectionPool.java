@@ -123,16 +123,40 @@ public final class ConnectionPool {
     }
 
     /**
-     * Retire et ferme définitivement une connexion empruntée défectueuse
-     * Si la connexion est invalidée, elle ne doit jamais être restituée
+     * Retire et ferme définitivement une connexion empruntée défectueuse.
+     * Une connexion invalidée ne doit jamais être redistribuée.
      *
-     * @param connection Connexion à modifier
+     * @param connection Connexion à invalider
      * @throws IllegalArgumentException si la connexion est nulle ou étrangère
      * @throws IllegalStateException    si la connexion est déjà restituée ou retirée
      */
     public void invalidate(Connection connection) {
-        // TODO : retirer définitivement et fermer hors verrou.
-        throw new UnsupportedOperationException("À implémenter");
+        lock.lock();
+        try {
+            validateConnection(connection);
+
+            // Retrait définitif : elle ne pourra jamais être redistribuée
+            connections.remove(connection);
+
+            // Une place libérée est soit supprimée, soit recyclée
+            if (pendingRemovals > 0) {
+                // On absorbe une réduction de capacité en attente sans relâcher de permis
+                pendingRemovals--;
+            } else if (!shutdown) {
+                // Libère la place pour permettre la création d'une nouvelle connexion
+                permits.release();
+            }
+
+            // Réveille les threads en attente dans acquire() pour réévaluer l'état
+            poolStateChanged.signalAll();
+        } finally {
+            lock.unlock();
+        }
+
+        // Fermeture définitive hors verrou pour ne pas bloquer le pool
+        if (!connection.isClosed()) {
+            connection.close();
+        }
     }
 
     /**
