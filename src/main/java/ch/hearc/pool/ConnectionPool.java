@@ -197,6 +197,20 @@ public final class ConnectionPool {
                 }
 
                 poolStateChanged.signalAll();
+            } else if (newCapacity < oldCapacity) {
+                int reduction = oldCapacity - newCapacity; // nombre total de places qu'on veut supprimer
+
+                // Le nombre de permis qu'on peut supprimer tout de suite :
+                // on ne peut pas en prendre plus que ce qui est disponible, ni plus que la réduction demandée
+                int absorbed = Math.min(reduction, permits.availablePermits());
+                if (absorbed > 0) {
+                    permits.tryAcquire(absorbed); // "Suppression" de places
+                }
+
+                // Ce qu'on n'a pas pu supprimer tout de suite, parce que des clients détiennent encore
+                pendingRemovals += (reduction - absorbed);
+
+                poolStateChanged.signalAll();
             }
         } finally {
             lock.unlock();
