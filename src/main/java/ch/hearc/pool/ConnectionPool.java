@@ -2,6 +2,7 @@ package ch.hearc.pool;
 
 import java.util.*;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
@@ -42,6 +43,8 @@ public final class ConnectionPool {
 
     /**
      * Acquiert une connexion dans un délai donné
+     * Sémaphore : il compte les droits d'emprunt encore libres. On le consulte avec tryAcquire() pour ne pas bloquer.
+     * Condition: les clients attendent. Elle les réveille avec un release/invalidate/resize/shutdown.
      *
      * @param timeoutMillis délai dans lequel l'acquisition doit se faire
      * @return une connexion exclusivement empruntée, ou null si le délai expire ou si le pool est arrêté
@@ -50,8 +53,59 @@ public final class ConnectionPool {
      */
     public Connection acquire(long timeoutMillis)
             throws InterruptedException {
+        if (timeoutMillis < 0) {
+            throw new IllegalArgumentException("Délai négatif: " + timeoutMillis);
+        }
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
+
+        while (true) {
+            // premdre le verrou si on est toujours dans l'échéance
+            if (!lock.tryLock(deadline - System.nanoTime(), TimeUnit.NANOSECONDS)) {
+                return null;
+            }
+            try {
+                // attendre un permis ou l'arrêt du pool
+                long remaining = deadline - System.nanoTime();
+                while (!shutdown && !permits.tryAcquire()) {
+                    if (remaining <= 0) {
+                        return null;
+                    }
+                    remaining = availableCondition.awaitNanos(remaining);
+                }
+                if (shutdown) {
+                    return null;
+                }
+                // réutiliser une connexion libre sinon réserver une application
+                for (Map.Entry<Connection, Boolean> entry : connections.entrySet()) {
+                    if (!entry.getValue()) {
+                        entry.setValue(true);
+                        return entry.getKey();
+                    }
+                }
+                reservedConnections++;
+            } finally {
+                lock.unlock();
+            }
+
+            Connection connection = new Connection();
+            lock.lock();
+            try {
+                reservedConnections--;
+                if (shutdown) {
+                    permits.release();
+                } else if (permitsToRemove > 0) {
+                    permitsToRemove--;
+                } else {
+                    connections.put(connection, true);
+                    return connection;
+                }
+            } finally {
+                lock.unlock();
+            }
+            connection.close();
+
+        }
         // TODO : exclusivité, timeout global, interruptions et shutdown.
-        throw new IllegalArgumentException("Délai négatif.");
     }
 
     /**
