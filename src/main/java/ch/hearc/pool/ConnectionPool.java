@@ -26,6 +26,7 @@ public final class ConnectionPool {
     // Connexions ouvertes appartenant au pool, comparées par identité.
     // Valeur : true = empruntée, false = disponible.
     private final Map<Connection, Boolean> connections = new IdentityHashMap<>();
+    private final Set<Connection> retired = Collections.newSetFromMap(new IdentityHashMap<>());
 
 
     /**
@@ -44,7 +45,7 @@ public final class ConnectionPool {
     /**
      * Acquiert une connexion dans un délai donné
      * Sémaphore : il compte les droits d'emprunt encore libres. On le consulte avec tryAcquire() pour ne pas bloquer.
-     * Condition: les clients attendent. Elle les réveille avec un release/invalidate/resize/shutdown.
+     * Condition : les clients attendent. Elle les réveille avec un release/invalidate/resize/shutdown.
      *
      * @param timeoutMillis délai dans lequel l'acquisition doit se faire
      * @return une connexion exclusivement empruntée, ou null si le délai expire ou si le pool est arrêté
@@ -117,7 +118,47 @@ public final class ConnectionPool {
      */
     public void release(Connection connection) {
         // TODO : vérifier l'appartenance, restituer ou fermer.
-        throw new UnsupportedOperationException("À implémenter");
+        boolean mustClose = false;
+
+        lock.lock();
+        // refuser les appels incorrects
+        try {
+            // peut avoir trois etats : true : emprunté, false: déjà rendu, null: retiré ou étrangère.
+            Boolean borrowed = connections.get(connection);
+            if (borrowed == null) {
+                if (retired.contains(connection)) {
+                    throw new IllegalStateException("Connexion déjà retirée");
+                }
+                throw new IllegalArgumentException("Connexion nulle ou étrangère")
+            }
+            if (!borrowed) {
+                throw new IllegalStateException("Connection déjà restituée");
+            }
+
+            // fermer si le pool est arrêté ou si la capacité a été réduite, ne pas rendre de permis
+            if (shutdown || permitsToRemove > 0) {
+                if (permitsToRemove > 0) {
+                    permitsToRemove--;
+                }
+                connections.remove(connection);
+                retired.add(connection);
+                mustClose = true;
+
+            } else {
+                // la connexion est marquée disponible
+                connections.put(connection, false);
+                // rendre un permis et réveiller les clients
+                permits.release();
+                availableCondition.signalAll();
+            }
+        } finally {
+            lock.unlock();
+        }
+
+        if (mustClose) {
+            connection.close();
+        }
+
     }
 
     /**
