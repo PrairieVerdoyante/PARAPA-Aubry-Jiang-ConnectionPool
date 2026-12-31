@@ -61,6 +61,9 @@ public final class ConnectionPool {
      * @throws InterruptedException     si une interruption survient pendant l'attente
      */
     public Connection acquire(long timeoutMillis)
+    // Un thread ne dort sur poolStateChanged que lorsqu'aucune connexion n'est libre
+    // ET qu'aucune nouvelle création n'est autorisée (capacité atteinte ou réduction
+    // en cours).
             throws InterruptedException {
         // TODO : exclusivité, timeout global, interruptions et shutdown.
         throw new IllegalArgumentException("Délai négatif.");
@@ -174,6 +177,8 @@ public final class ConnectionPool {
             throw new IllegalArgumentException("La capacité doit être au moins 0.");
         }
 
+        List<Connection> toClose = new ArrayList<>();
+
         lock.lock();
         try {
             if (shutdown) {
@@ -200,6 +205,18 @@ public final class ConnectionPool {
             } else if (newCapacity < oldCapacity) {
                 int reduction = oldCapacity - newCapacity; // nombre total de places qu'on veut supprimer
 
+                int excessOpen = (connections.size() + pendingCreations) - newCapacity;
+                if (excessOpen > 0) {
+                    Iterator<Map.Entry<Connection, Boolean>> it = connections.entrySet().iterator();
+                    while (it.hasNext() && toClose.size() < excessOpen) {
+                        Map.Entry<Connection, Boolean> entry = it.next();
+                        if (Boolean.TRUE.equals(entry.getValue())) {
+                            toClose.add(entry.getKey());
+                            it.remove();
+                        }
+                    }
+                }
+
                 // Le nombre de permis qu'on peut supprimer tout de suite :
                 // on ne peut pas en prendre plus que ce qui est disponible, ni plus que la réduction demandée
                 int absorbed = Math.min(reduction, permits.availablePermits());
@@ -214,6 +231,11 @@ public final class ConnectionPool {
             }
         } finally {
             lock.unlock();
+        }
+        for (Connection conn : toClose) {
+            if (!conn.isClosed()) {
+                conn.close();
+            }
         }
     }
 
